@@ -23,17 +23,17 @@
     "dotenv": "^18.0.10",
     "grammy": "^1.48.0",
     "htmlparser2": "^12.0.0",
-    "ical-generator": "^11.1.4",
+    "ical-generator": "^11.1.5",
     "pino": "^10.4.0",
-    "resend": "^6.44.0",
+    "resend": "^6.50.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.11",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.12",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }
