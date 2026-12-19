@@ -7,7 +7,7 @@
 
 ## Verification
 
-The full suite has 255 passing tests. The container smoke test used real public
+The full suite has 257 passing tests, covering failure diagnostics and redaction. The container smoke test used real public
 HTML and an in-memory SQLite database. Telegram, chat completions and delivery
 were simulated. The five cases covered two public sites, previews disabled, a
 loopback destination, and a note whose simulated rewrite invented a URL.

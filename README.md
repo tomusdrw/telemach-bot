@@ -107,7 +107,9 @@ A model timeout after ten seconds also skips the affected suggestion.
 **Privacy.** By default the bot makes a GET request to each of the first three
 distinct web pages per email, in parallel. The site can see the server's IP
 address, path and query string. Avoid one-time links or set `LINK_PREVIEWS=false`
-to disable these requests. No additional API key is needed.
+to disable these requests. No additional API key is needed. When a request
+throws, the bot logs the failing hostname and a standard error description.
+It omits paths, query strings, credentials and raw exception text.
 
 Requests use HTTP or HTTPS on default ports, no credentials or cookies, and
 public DNS destinations only. Each page has a three-second deadline including

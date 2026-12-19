@@ -5,6 +5,7 @@ import https from 'node:https';
 import type { LookupFunction } from 'node:net';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '../../src/lib/logger.js';
 import { previewLink } from '../../src/services/link-preview.js';
 
 const url = new URL('https://example.com/post');
@@ -127,14 +128,51 @@ describe('previewLink', () => {
     });
   });
 
-  it('bounds time spent waiting for a response including DNS lookup', async () => {
+  it('reports the request deadline while waiting for DNS lookup', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     const abort = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
     vi.spyOn(dns, 'lookup').mockImplementation(() => undefined as any);
     const result = previewLink(url);
     expect(timeout).toHaveBeenCalledWith(3000);
-    abort.abort();
+    abort.abort(new DOMException('secret', 'TimeoutError'));
     await expect(result).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      { hostname: 'example.com', reason: 'Request timed out' },
+      'Link preview failed',
+    );
+  });
+
+  it('reports the failing redirect host and DNS reason without logging the URL or raw error', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    vi.spyOn(https, 'get')
+      .mockImplementationOnce(
+        response('', 302, { location: 'https://news.example/private?key=secret' }) as any,
+      )
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('https://user:password@news.example/private?key=secret'), {
+          code: 'ENOTFOUND',
+        });
+      });
+    expect(await previewLink(url)).toBeNull();
+    expect(warn.mock.calls).toEqual([
+      [{ hostname: 'news.example', reason: 'DNS lookup failed' }, 'Link preview failed'],
+    ]);
+  });
+
+  it('keeps invalid redirect targets and unrecognized error details out of diagnostics', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    vi.spyOn(https, 'get')
+      .mockImplementationOnce(response('', 302, { location: 'https://[bad]/?secret' }) as any)
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('token=secret'), { code: 'secret' });
+      });
+    expect(await previewLink(url)).toBeNull();
+    expect(await previewLink(url)).toBeNull();
+    expect(warn.mock.calls).toEqual([
+      [{ hostname: 'example.com', reason: 'Invalid URL' }, 'Link preview failed'],
+      [{ hostname: 'example.com', reason: 'Request failed' }, 'Link preview failed'],
+    ]);
   });
 
   it('degrades to null on HTTP errors, binary, encoded or unreadable responses, and network failures', async () => {

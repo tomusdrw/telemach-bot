@@ -2,6 +2,8 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
+import { requestFailureReason } from '../lib/errors.js';
+import { logger } from '../lib/logger.js';
 import { extractMetadata, type PageMetadata } from './page-metadata.js';
 
 export interface LinkPreview extends PageMetadata {
@@ -128,8 +130,9 @@ export async function previewLink(source: URL): Promise<LinkPreview | null> {
         res.destroy();
       }
     }
-  } catch {
-    // Includes aborts and invalid redirects. Errors may contain sensitive URLs.
+  } catch (error) {
+    const reason = requestFailureReason(signal.aborted ? signal.reason : error);
+    logger.warn({ hostname: url.hostname, reason }, 'Link preview failed');
   }
   return null;
 }

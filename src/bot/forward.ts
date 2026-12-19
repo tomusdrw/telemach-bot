@@ -2,7 +2,7 @@
 import type { Api, Context } from 'grammy';
 import type { Message, MessageEntity } from 'grammy/types';
 import type { UserRepo } from '../db/users.js';
-import { FatalError, TransientError, withRetry } from '../lib/errors.js';
+import { FatalError, requestFailureReason, TransientError, withRetry } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import type { BodyExpansionClient } from '../services/body-expansion.js';
 import type { EventExtractionClient } from '../services/event-extraction.js';
@@ -143,7 +143,7 @@ async function tryOrNull<T>(fn: () => Promise<T>): Promise<T | null> {
   try {
     return await fn();
   } catch (err) {
-    logger.warn({ err }, 'tryOrNull caught (degraded to null)');
+    logger.warn({ reason: requestFailureReason(err) }, 'Optional message enrichment failed');
     return null;
   }
 }
