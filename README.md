@@ -7,8 +7,8 @@ transcribed voice notes to your email. The bot reads public link previews
 directly. It uses OpenRouter for notes and Resend for delivery. Multi-user
 with admin approval. Single container, one mounted data volume.
 
-See `docs/superpowers/specs/2026-05-18-telegram-email-bot-design.md` for the
-full design.
+See [Link previews](#link-previews) for how the bot handles web requests and
+[the design notes](docs/superpowers/specs/) for the original forwarding flow.
 
 ## Quick start (Docker)
 
@@ -51,9 +51,16 @@ Then `docker compose pull && docker compose up -d`.
 
 ## Development
 
+Use Node.js 26 to match CI and the container. Tests run without credentials.
+For local polling, configure `.env` and use a separate Telegram bot token.
+
 ```bash
-npm install
+npm ci
+npm run lint
+npm run typecheck
 npm test
+npm run build
+mkdir -p data
 npm run dev
 ```
 
@@ -67,6 +74,7 @@ npm run dev
   longer messages the bot uses the note without links, asking the model for
   a subject only if the note still exceeds the limit or spans multiple lines.
   A cleaned-up note appears below the original when it adds something.
+  Messages with only attachments use the attachment count as the subject.
 - Voice messages are transcribed via OpenRouter's `/audio/transcriptions`
   endpoint (default model: `openai/whisper-large-v3`, override with
   `OPENROUTER_TRANSCRIPTION_MODEL`). The transcript is sent as the email
@@ -75,7 +83,7 @@ npm run dev
 - Multiple photos uploaded together bundle into one email.
 - When a message contains a date, the bot extracts the event and attaches an
   `.ics` calendar file to the email so you can add it to your calendar in one
-  click. A 📅 reaction confirms the attachment was created.
+  click. The bot also tries to react with 📅 for a calendar attachment.
 - `/timezone Europe/London` sets your per-user IANA timezone (default:
   `Europe/Warsaw`). Run `/timezone` with no argument to see the current value.
   Affects how calendar invite times are interpreted and displayed.
@@ -86,12 +94,15 @@ Send a link alone or include it in a message or media caption. The email keeps
 the original text and includes the destinations of links hidden behind labels.
 Below the message, each available preview shows the source, page title and
 description or first paragraph. The bot reads these from HTML without running
-JavaScript. A failed or unsupported page simply has no preview.
+JavaScript. If a page is unavailable or has no readable content, the link
+still arrives.
 
 Link-only messages skip all chat model calls. A long link gets the page title
 as its subject, falling back to the hostname. With mixed input, only the note
 goes to the chat models. Dates in URLs and on pages cannot trigger calendar
 attachments. URLs produced by transcription never trigger page requests.
+The bot discards model suggestions that introduce HTTP(S) or `www.` links.
+A model timeout after ten seconds also skips the affected suggestion.
 
 **Privacy.** By default the bot makes a GET request to each of the first three
 distinct web pages per email, in parallel. The site can see the server's IP
@@ -129,29 +140,21 @@ These work only when invoked by the configured `ADMIN_TELEGRAM_USER_ID`:
 - **Bot never responds to `/start`.** Double-check `TELEGRAM_BOT_TOKEN`. The
   container logs a `{"msg":"bot online"}` line on successful login.
 
-- **Approved user can't actually send anything.** Confirm the admin tapped
-  Approve (look for `Approved @username ✓` in your own admin DM). If the
-  status got stuck in `PENDING_APPROVAL`, fix it directly:
+- **A user cannot forward messages.** Check their status with `/users`. For
+  `PENDING_APPROVAL`, use the original approval buttons. If the request was
+  lost, `/reset <telegramId>` clears their email so they can register again.
+  To disable an approved user, run `/revoke <telegramId>`.
+
+- **Check the last 20 audit entries for a user.** Replace `12345` with the
+  Telegram user ID.
 
   ```bash
-  docker compose exec telemach-bot \
-    sqlite3 /data/bot.db "UPDATE users SET status='APPROVED' WHERE telegram_id=<id>;"
-  ```
-
-- **Disable / un-approve a user (no command for this yet).**
-
-  ```bash
-  docker compose exec telemach-bot \
-    sqlite3 /data/bot.db "UPDATE users SET status='REJECTED' WHERE telegram_id=<id>;"
-  ```
-
-- **See recent activity for a user.**
-
-  ```bash
-  docker compose exec telemach-bot \
-    sqlite3 /data/bot.db \
-    "SELECT created_at, event, details FROM audit_log
-       WHERE telegram_id=<id> ORDER BY id DESC LIMIT 20;"
+  docker compose exec telemach-bot node --input-type=module -e '
+    import Database from "better-sqlite3"
+    const db = new Database(process.env.DB_PATH, { readonly: true })
+    const query = "SELECT created_at, event, details FROM audit_log WHERE telegram_id = ? ORDER BY id DESC LIMIT 20"
+    console.table(db.prepare(query).all(Number(process.argv[1])))
+  ' 12345
   ```
 
 ## Updating
