@@ -40,6 +40,12 @@ describe('subject service', () => {
     expect(await c.generateSubject('x')).toBeNull();
   });
 
+  it('discards a subject that invents a web address', async () => {
+    const fetchImpl = mockFetch({ choices: [{ message: { content: 'Visit www.invented.example' } }] });
+    const client = makeSubjectClient({ apiKey: 'k', model: 'm', fetchImpl });
+    expect(await client.generateSubject('Meeting next week')).toBeNull();
+  });
+
   it('returns null when response shape is missing content', async () => {
     const fetchImpl = mockFetch({ choices: [] });
     const c = makeSubjectClient({ apiKey: 'k', model: 'm', fetchImpl });

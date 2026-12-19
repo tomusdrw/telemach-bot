@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { logger } from '../../src/lib/logger.js';
 import { makeBodyExpansionClient } from '../../src/services/body-expansion.js';
 
 function mockFetch(body: unknown, status = 200) {
@@ -27,6 +28,16 @@ describe('body-expansion service', () => {
     );
     const [, opts] = fetchImpl.mock.calls[0];
     expect(JSON.parse(opts.body).model).toBe('m');
+    expect(JSON.parse(opts.body).temperature).toBe(0);
+    expect(opts.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('discards a rewrite that invents a URL', async () => {
+    const fetchImpl = mockFetch({
+      choices: [{ message: { content: 'Read https://invented.example/story for details.' } }],
+    });
+    const client = makeBodyExpansionClient({ apiKey: 'k', model: 'm', fetchImpl });
+    expect(await client.expand('read later')).toBeNull();
   });
 
   it('returns null when API returns non-2xx', async () => {
@@ -41,9 +52,21 @@ describe('body-expansion service', () => {
     expect(await c.expand('x')).toBeNull();
   });
 
-  it('returns null when fetch throws', async () => {
-    const fetchImpl = vi.fn().mockRejectedValue(new Error('network'));
-    const c = makeBodyExpansionClient({ apiKey: 'k', model: 'm', fetchImpl });
-    expect(await c.expand('x')).toBeNull();
+  it('reports nested network failures without logging the key, prompt or raw error', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const cause = Object.assign(new Error('private data'), { code: 'ECONNRESET' });
+      const fetchImpl = vi.fn().mockRejectedValue(new TypeError('Bearer secret', { cause }));
+      const c = makeBodyExpansionClient({ apiKey: 'secret', model: 'm', fetchImpl });
+      expect(await c.expand('private note')).toBeNull();
+      expect(warn.mock.calls).toEqual([
+        [
+          { feature: 'expansion', hostname: 'openrouter.ai', reason: 'Connection reset' },
+          'OpenRouter chat unavailable',
+        ],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

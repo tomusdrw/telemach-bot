@@ -1,11 +1,12 @@
 // src/bot/forward.ts
 import type { Api, Context } from 'grammy';
-import type { Message } from 'grammy/types';
+import type { Message, MessageEntity } from 'grammy/types';
 import type { UserRepo } from '../db/users.js';
-import { FatalError, TransientError, withRetry } from '../lib/errors.js';
+import { FatalError, requestFailureReason, TransientError, withRetry } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import type { BodyExpansionClient } from '../services/body-expansion.js';
 import type { EventExtractionClient } from '../services/event-extraction.js';
+import type { LinkPreview } from '../services/link-preview.js';
 import type { ResendSender } from '../services/resend.js';
 import type { SubjectClient } from '../services/subject.js';
 import type { TranscriptionClient } from '../services/transcription.js';
@@ -14,6 +15,7 @@ import { composeEmail, type EmailAttachment } from './email-composer.js';
 import type { EventData } from './event-prompt.js';
 import { buildIcs } from './ics-builder.js';
 import { MediaGroupBuffer } from './media-group.js';
+import { prepareMessage } from './message-links.js';
 import { markDone, markEventAttached, markFailed, markReceived, markWorking } from './reactions.js';
 import { fallbackSubject, isShortSubject, sanitizeSubject, verbatimSubject } from './subject-prompt.js';
 
@@ -24,6 +26,7 @@ export interface ForwardDeps {
   api: Api;
   subject: SubjectClient;
   expansion: BodyExpansionClient;
+  previewLink: (url: URL) => Promise<LinkPreview | null>;
   transcription: TranscriptionClient;
   events: EventExtractionClient;
   resend: ResendSender;
@@ -41,11 +44,12 @@ interface MsgKind {
   filenameHint: string | null;
   isVoice: boolean;
   text: string;
+  entities?: MessageEntity[];
 }
 
 function classify(msg: Message): MsgKind {
   if (msg.voice) {
-    return { fileId: msg.voice.file_id, filenameHint: 'voice.ogg', isVoice: true, text: '' };
+    return { fileId: msg.voice.file_id, filenameHint: 'voice.ogg', isVoice: true, text: msg.caption ?? '' };
   }
   if (msg.photo && msg.photo.length > 0) {
     const largest = [...msg.photo].sort((a, b) => (b.file_size ?? 0) - (a.file_size ?? 0))[0]!;
@@ -139,7 +143,7 @@ async function tryOrNull<T>(fn: () => Promise<T>): Promise<T | null> {
   try {
     return await fn();
   } catch (err) {
-    logger.warn({ err }, 'tryOrNull caught (degraded to null)');
+    logger.warn({ reason: requestFailureReason(err) }, 'Optional message enrichment failed');
     return null;
   }
 }
@@ -217,15 +221,13 @@ export function makeForwardHandler(deps: ForwardDeps): ForwardHandler {
     const first = items[0]!;
 
     const attachments: EmailAttachment[] = [];
-    const captions: string[] = [];
+    const captions: MsgKind[] = [];
     let transcribedBody: string | null = null;
 
     for (const it of items) {
       const kind = it.payload.kind;
-      if (!kind.fileId) {
-        if (kind.text) captions.push(kind.text);
-        continue;
-      }
+      if (kind.text) captions.push(kind);
+      if (!kind.fileId) continue;
       const dl = await withRetry(
         () => deps.download({ api: deps.api, botToken: deps.botToken, fileId: kind.fileId! }),
         { delaysMs: deps.retryDelays },
@@ -244,38 +246,34 @@ export function makeForwardHandler(deps: ForwardDeps): ForwardHandler {
       } else {
         attachments.push({ filename: kind.filenameHint ?? dl.filename, content: dl.buffer });
       }
-      if (kind.text) captions.push(kind.text);
     }
 
-    const body = transcribedBody ?? captions.join('\n\n');
-    const subjectInput =
-      body || (attachments.length > 0 ? attachmentCountLabel(attachments.length) : '(no text)');
-    // Short, single-line messages become the subject verbatim (no AI paraphrase).
-    const short = isShortSubject(body);
+    const { body, note, links } = prepareMessage(captions, transcribedBody);
+    const literal = isShortSubject(body) ? body : isShortSubject(note) ? note : null;
 
     const userTz = first.payload.timezone;
     const nowInTz = formatNowInTz(new Date(), userTz);
 
-    const [rawSubject, rawExpansion, event] = await Promise.all([
-      short ? Promise.resolve(null) : tryOrNull(() => deps.subject.generateSubject(subjectInput)),
-      body ? tryOrNull(() => deps.expansion.expand(body)) : Promise.resolve(null),
-      body
-        ? tryOrNull(() => deps.events.extract({ body, nowInTz, timezone: userTz }))
-        : Promise.resolve(null),
+    // Neither URLs nor remote page contents are evidence for a calendar entry or a rewrite.
+    const [rawSubject, rawExpansion, event, pages] = await Promise.all([
+      note && !literal ? tryOrNull(() => deps.subject.generateSubject(note)) : null,
+      note ? tryOrNull(() => deps.expansion.expand(note)) : null,
+      note ? tryOrNull(() => deps.events.extract({ body: note, nowInTz, timezone: userTz })) : null,
+      Promise.all(links.map((url) => tryOrNull(() => deps.previewLink(url)))),
     ]);
 
-    const subject = short
-      ? verbatimSubject(body)
-      : rawSubject
-        ? sanitizeSubject(rawSubject) || fallbackSubject(first.payload.user.username)
-        : fallbackSubject(first.payload.user.username);
+    let subject = fallbackSubject(first.payload.user.username);
+    if (literal) subject = verbatimSubject(literal);
+    else if (note) subject = sanitizeSubject(rawSubject ?? '') || subject;
+    else if (links[0]) subject = sanitizeSubject(pages[0]?.title ?? '') || verbatimSubject(links[0].hostname);
+    else if (!body && attachments.length) subject = attachmentCountLabel(attachments.length);
 
     // Additive body: keep the user's original text, then append an AI-cleaned /
     // expanded rendition below it (skipping a pure duplicate), then the event note.
     let bodyForEmail = body;
     if (rawExpansion) {
       const cleaned = sanitizeExpansion(rawExpansion);
-      if (cleaned && !isDuplicateRendition(body, cleaned)) {
+      if (cleaned && !isDuplicateRendition(note, cleaned)) {
         bodyForEmail = `${bodyForEmail}\n\n———\n✍️ ${cleaned}`;
       }
     }
@@ -322,6 +320,7 @@ export function makeForwardHandler(deps: ForwardDeps): ForwardHandler {
       telegramId: first.payload.user.telegramId,
       subject,
       body: bodyForEmail,
+      previews: pages.flatMap((page, i) => (page ? [{ ...page, url: links[i]! }] : [])),
       attachments,
       sentAt: new Date(),
     });
@@ -412,6 +411,8 @@ export function makeForwardHandler(deps: ForwardDeps): ForwardHandler {
     await markReceived(ctx);
 
     const kind = classify(msg);
+    const entities = msg.text ? msg.entities : msg.caption_entities;
+    kind.entities = entities?.filter((entity) => entity.type === 'url' || entity.type === 'text_link');
     const payload: PersistedPayload = {
       kind,
       user: {

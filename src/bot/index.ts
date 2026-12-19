@@ -5,6 +5,7 @@ import type { UserRepo } from '../db/users.js';
 import { logger } from '../lib/logger.js';
 import { makeBodyExpansionClient } from '../services/body-expansion.js';
 import { makeEventExtractionClient } from '../services/event-extraction.js';
+import { previewLink } from '../services/link-preview.js';
 import { defaultResendClient, makeResendClient } from '../services/resend.js';
 import { makeSubjectClient } from '../services/subject.js';
 import { downloadTelegramFile } from '../services/telegram-files.js';
@@ -53,6 +54,7 @@ export function buildBot(config: Config, repo: UserRepo): BuiltBot {
     api: bot.api,
     subject,
     expansion,
+    previewLink: config.linkPreviews ? previewLink : async () => null,
     transcription,
     events,
     resend,
@@ -85,7 +87,7 @@ export function buildBot(config: Config, repo: UserRepo): BuiltBot {
   });
 
   bot.catch((err) => {
-    logger.error({ err: err.error, ctxUpdate: err.ctx.update }, 'unhandled bot error');
+    logger.error({ err: err.error, updateId: err.ctx.update.update_id }, 'unhandled bot error');
   });
 
   return { bot, forward };

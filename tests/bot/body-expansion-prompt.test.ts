@@ -17,11 +17,10 @@ describe('body-expansion prompt', () => {
     expect(p).toMatch(/translate/i);
   });
 
-  it('instructs the model to leave links/URLs exactly as-is', () => {
-    const p = buildExpansionPrompt('see https://example.com');
-    expect(p).toMatch(/link|url/i);
-    // The whole point (see design): the model must not follow/summarise links.
-    expect(p).toMatch(/as-is|as is|unchanged|do not/i);
+  it('does not ask the model to invent context for links or answer questions', () => {
+    const p = buildExpansionPrompt('What is this?');
+    expect(p).toMatch(/do not add URLs/i);
+    expect(p).toMatch(/do not answer questions/i);
   });
 
   it('instructs the model not to invent facts and to reply with text only', () => {

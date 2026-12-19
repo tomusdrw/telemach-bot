@@ -1,6 +1,6 @@
 # CLAUDE.md — telemach-bot
 
-Personal Telegram bot that forwards messages and voice transcripts to email. Single Node 22 / TypeScript process, long-polling against Telegram, SQLite for state, Resend for email, and OpenRouter for both transcription (`/audio/transcriptions`) and subject generation. Runs in one Docker container with a bind-mounted `/data` volume.
+Personal Telegram bot that forwards messages and voice transcripts to email. Single Node.js 26 / TypeScript process, long-polling against Telegram, SQLite for state, Resend for email, and OpenRouter for transcription, subjects, cleanup and events. Runs in one Docker container with a bind-mounted `/data` volume.
 
 ## Where things live
 
@@ -10,24 +10,27 @@ src/
 ├── config.ts               # zod-validated env parsing
 ├── lib/{errors,logger}.ts  # TransientError/FatalError + withRetry; pino
 ├── db/                     # SQLite (better-sqlite3); schema bootstrapped on connect
-└── bot/
-    ├── index.ts            # grammy wiring (commands, callback queries, message handler)
-    ├── auth.ts             # decideAction(user, input) → typed Action union
-    ├── reactions.ts        # markReceived/Working/Done/Failed (👀 ✍ 👍 💩)
-    ├── media-group.ts      # in-memory debounce buffer keyed by media_group_id
-    ├── email-composer.ts   # pure: builds the Resend payload
-    ├── subject-prompt.ts   # pure: prompt + sanitize + fallback
-    ├── onboarding.ts       # /start, /register, plain-message gate
-    ├── admin.ts            # approve/reject DM + callback handlers
-    └── forward.ts          # main orchestration: classify → download → (transcribe|attach) → subject → send
+├── bot/
+│   ├── index.ts            # grammy wiring (commands, callback queries, message handler)
+│   ├── auth.ts             # decideAction(user, input) → typed Action union
+│   ├── reactions.ts        # markReceived/Working/Done/Failed (👀 ✍ 👍 💩)
+│   ├── media-group.ts      # in-memory debounce buffer keyed by media_group_id
+│   ├── message-links.ts    # separate Telegram text, note and web destinations
+│   ├── email-composer.ts   # pure: builds the Resend payload
+│   ├── subject-prompt.ts   # pure: prompt + sanitize + fallback
+│   ├── onboarding.ts       # /start, /register, plain-message gate
+│   ├── admin.ts            # approve/reject DM + callback handlers
+│   └── forward.ts          # main orchestration: classify → download → (transcribe|attach) → subject → send
 └── services/
     ├── telegram-files.ts   # getFile + CDN download, 20MB cap
     ├── transcription.ts    # OpenRouter /audio/transcriptions (base64 JSON body)
-    ├── subject.ts          # OpenRouter chat-completions (single attempt, null on failure)
+    ├── openrouter-chat.ts  # shared chat requests for subjects, cleanup and events
+    ├── link-preview.ts     # bounded HTTP(S) requests to public DNS destinations
+    ├── page-metadata.ts    # title and excerpt extraction with htmlparser2
     └── resend.ts           # Resend email send
 tests/                      # mirrors src/, plus tests/helpers/{temp-db,fake-ctx}.ts
 docs/superpowers/
-├── specs/2026-05-18-telegram-email-bot-design.md   # the source of truth
+├── specs/2026-05-18-telegram-email-bot-design.md   # original forwarding design
 └── plans/2026-05-18-telegram-email-bot.md          # how it was built
 ```
 
@@ -38,7 +41,7 @@ Read the spec before changing behavior. Read the plan if you need to understand 
 - **TDD by default.** Pure modules and service wrappers should have failing tests first, then implementation.
 - **Conventional commit messages** with scope: `feat(bot):`, `feat(services):`, `feat(db):`, `feat(lib):`, `chore:`, `build:`, `docs:`.
 - **GPG signing is on.** Commits prompt for a YubiKey tap. If a commit hangs at `gpg failed: Operation cancelled`, the user needs to tap the key — don't `--no-gpg-sign` without explicit permission.
-- **CommonJS module format.** `tsconfig.json` has `"module": "CommonJS"`. Do not add `"type": "module"` to `package.json` without migrating `resend` to v4 and adding `.js` import extensions everywhere.
+- **ES modules.** TypeScript uses NodeNext. Use `.js` extensions for relative imports.
 - **Strict TypeScript.** `noUncheckedIndexedAccess` is on. Tests pass `ctx as any` to handlers but production code should not.
 
 ## Error model (important)
@@ -48,9 +51,9 @@ Two error classes in `src/lib/errors.ts`:
 - `TransientError` — `withRetry(fn, { delaysMs })` retries these (5xx, network blips, Telegram 429).
 - `FatalError` — `withRetry` rethrows immediately (4xx, file-too-large, empty transcript, invalid email).
 
-Service wrappers map provider errors to one of these. The forward handler wraps every external call with `withRetry`. If a call surfaces a non-typed error, it propagates and the top-level `try/catch` in `forward.ts` reacts with 💩 + an audit log row.
+The forward handler retries file downloads, transcription and delivery with `withRetry`. A final failure produces a 💩 reaction and an audit row.
 
-**Subject and body-expansion generation are the exception:** `subject.generateSubject` and `bodyExpansion.expand` both return `string | null` (never throw). A null subject → fallback subject; a null (or exact-duplicate) expansion → no expansion section is appended. Per spec, neither may delay or fail an otherwise valid email.
+Subject generation, expansion, calendar extraction and link previews are optional. Each gets one attempt and returns `null` on failure. They run in parallel. Chat requests have a ten-second timeout. Each preview has a three-second deadline across all hops. Keep raw URLs, page data and chat responses out of logs.
 
 ## Known type-safety compromises
 
@@ -60,8 +63,8 @@ Service wrappers map provider errors to one of these. The forward handler wraps 
 ## Running
 
 ```bash
-npm install
-npm test           # 102 unit tests, all mocked at SDK boundaries
+npm ci
+npm test           # external services mocked at provider boundaries
 npm run typecheck
 npm run lint       # biome check, fails on warnings
 npm run lint:fix   # auto-fix lint + format issues
@@ -71,7 +74,7 @@ npm run dev        # tsx watch
 
 **Style is enforced by Biome** (`biome.json`). Auto-formats on `lint:fix`. CI fails on warnings, so don't merge a PR with new ones.
 
-Real provider tests are **not in CI**. The first deploy is the first integration test — the spec acknowledged this.
+CI runs without provider credentials. Use the compiled preview service to smoke-test public HTML without polling Telegram or sending email.
 
 ## Docker
 
@@ -82,11 +85,11 @@ Real provider tests are **not in CI**. The first deploy is the first integration
 ```
 (no row)         ─ /start ──────────► PENDING_EMAIL
 PENDING_EMAIL    ─ /register email ─► PENDING_APPROVAL
-PENDING_APPROVAL ─ admin approves ──► APPROVED        (terminal)
-PENDING_APPROVAL ─ admin rejects ───► REJECTED        (terminal)
+PENDING_APPROVAL ─ admin approves ──► APPROVED
+PENDING_APPROVAL ─ admin rejects ───► REJECTED
 ```
 
-`APPROVED` is terminal in v1 — there is no admin UI to un-approve a user. Direct SQLite edit if needed.
+The admin can use `/revoke` to reject an approved user or `/reset` to return a user to `PENDING_EMAIL`. Albums persist in `media_group_pending` including caption link entities. Older rows still replay using plain text.
 
 ## Things deliberately not implemented (v1)
 
@@ -97,8 +100,6 @@ PENDING_APPROVAL ─ admin rejects ───► REJECTED        (terminal)
 - Web admin UI
 - Per-user provider/model preferences
 - I18n
-<!-- Persistent media-group buffer was added; see src/bot/forward.ts replayPending() -->
-- Persistent media-group buffer was an open item, now implemented: every group item is written to `media_group_pending` on receipt and replayed on startup.
 
 If a task touches one of these, check the spec — it might explicitly be out of scope.
 
@@ -107,6 +108,8 @@ If a task touches one of these, check the spec — it might explicitly be out of
 - **Calendar attachment** (`src/bot/ics-builder.ts`, `src/bot/event-prompt.ts`, `src/services/event-extraction.ts`): when a message contains a date, an `.ics` file is attached to the email. Controlled by `EVENT_MODEL` env var (defaults to `OPENROUTER_MODEL`).
 - **Per-user timezone** (`/timezone` command in `src/bot/timezone-cmd.ts`, wired in `src/bot/index.ts`): approved users can run `/timezone Europe/London` to change their IANA timezone (default `Europe/Warsaw`). Affects calendar invite times.
 
-## v1.2 features
+## Notes and links
 
-- **Verbatim subject + body expansion** (`src/bot/subject-prompt.ts` `isShortSubject`/`verbatimSubject`, `src/bot/body-expansion-prompt.ts`, `src/services/body-expansion.ts`, orchestrated in `src/bot/forward.ts`): a short single-line message (≤ 80 chars) becomes the email subject verbatim (no AI paraphrase); longer messages keep the AI subject. For every text message an LLM appends a cleaned/expanded rendition below the original in the body (additive; exact duplicates skipped; links left as-is). Controlled by `EXPANSION_MODEL` (defaults to `OPENROUTER_MODEL`). See `docs/superpowers/specs/2026-07-08-verbatim-subject-body-expansion-design.md`.
+- Preserve short, single-line subjects (≤ 80 characters) and the original message body. Append a cleaned rendition only if it differs from the note. `EXPANSION_MODEL` defaults to `OPENROUTER_MODEL`.
+- `prepareMessage` separates link targets from prose before any chat model calls. Link-only messages skip chat entirely. Use the first page title or hostname when a bare URL exceeds the subject limit.
+- Only links from Telegram text or captions can trigger a request. Validate each redirect and DNS result inside the socket lookup path. Keep fetched content out of model inputs and calendar extraction. See [Link previews](README.md#link-previews) for limits and controls.
