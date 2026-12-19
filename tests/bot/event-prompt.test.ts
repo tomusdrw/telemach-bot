@@ -122,6 +122,20 @@ describe('parseEventResponse', () => {
     expect(parseEventResponse('not json')).toBeNull();
   });
 
+  it.each(['2026-02-29', '2026-04-31', '2026-05-12T25:30', '2026-03-01T22:61'])(
+    'rejects impossible dates and times such as %s',
+    (start) => {
+      const event = {
+        summary: 'Meeting',
+        allDay: !start.includes('T'),
+        start,
+        location: null,
+        description: null,
+      };
+      expect(parseEventResponse({ event })).toBeNull();
+    },
+  );
+
   it('all-day with non-date strings → null', () => {
     const r = parseEventResponse({
       event: {

@@ -42,6 +42,22 @@ describe('event-extraction service', () => {
     expect(await client.extract(baseInput)).toBeNull();
   });
 
+  it('rejects calendar entries that introduce a URL', async () => {
+    const event = {
+      summary: 'Meeting',
+      allDay: true,
+      start: '2026-05-21',
+      description: 'Join https://invented.example/meeting',
+      location: null,
+    };
+    const json = JSON.stringify({ event });
+    for (const content of [json, json.replaceAll('/', '\\/')]) {
+      const fetchImpl = mockFetch(chatResponseWith(content));
+      const client = makeEventExtractionClient({ apiKey: 'k', model: 'm', fetchImpl });
+      expect(await client.extract(baseInput)).toBeNull();
+    }
+  });
+
   it('returns null when model returns malformed JSON', async () => {
     const fetchImpl = mockFetch(chatResponseWith('not json'));
     const client = makeEventExtractionClient({ apiKey: 'k', model: 'm', fetchImpl });

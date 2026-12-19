@@ -27,6 +27,16 @@ describe('body-expansion service', () => {
     );
     const [, opts] = fetchImpl.mock.calls[0];
     expect(JSON.parse(opts.body).model).toBe('m');
+    expect(JSON.parse(opts.body).temperature).toBe(0);
+    expect(opts.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('discards a rewrite that invents a URL', async () => {
+    const fetchImpl = mockFetch({
+      choices: [{ message: { content: 'Read https://invented.example/story for details.' } }],
+    });
+    const client = makeBodyExpansionClient({ apiKey: 'k', model: 'm', fetchImpl });
+    expect(await client.expand('read later')).toBeNull();
   });
 
   it('returns null when API returns non-2xx', async () => {
