@@ -1,4 +1,6 @@
 // src/bot/email-composer.ts
+import type { LinkPreview } from '../services/link-preview.js';
+
 export interface EmailAttachment {
   filename: string;
   content: Buffer;
@@ -13,6 +15,7 @@ export interface ComposeInput {
   telegramId: number;
   subject: string;
   body: string;
+  previews?: (LinkPreview & { url: URL })[];
   attachments: EmailAttachment[];
   sentAt: Date;
 }
@@ -49,8 +52,18 @@ export function composeEmail(input: ComposeInput): EmailPayload {
   const attribution = `Sent by ${senderLabel(input)} (Telegram) at ${formatUtc(input.sentAt)}`;
   const body = input.body.trim() === '' ? '(no text)' : input.body;
 
-  const text = `${attribution}\n\n${body}\n`;
-  const html = `<p><em>${escapeHtml(attribution)}</em></p>\n<pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(body)}</pre>`;
+  let text = `${attribution}\n\n${body}\n`;
+  let html = `<p><em>${escapeHtml(attribution)}</em></p>\n<pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit">${escapeHtml(body)}</pre>`;
+
+  for (const { url, hostname, title, description } of input.previews ?? []) {
+    const source = url.hostname === hostname ? hostname : `${url.hostname} → ${hostname}`;
+    text += `\n${[`🔗 ${source}`, title, description].filter(Boolean).join('\n')}\n`;
+    html += `\n<div style="margin:16px 0;padding-left:12px;border-left:3px solid #759ab8;overflow-wrap:anywhere;line-height:1.45">
+<a href="${escapeHtml(url.href)}" rel="noreferrer">${escapeHtml(source)}</a>
+${title ? `<br><strong>${escapeHtml(title)}</strong>` : ''}
+${description ? `<br>${escapeHtml(description)}` : ''}
+</div>`;
+  }
 
   return {
     from: input.fromEmail,

@@ -17,6 +17,7 @@ const schema = z.object({
   DB_PATH: z.string().default('./data/bot.db'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   MEDIA_GROUP_FLUSH_MS: z.string().regex(/^\d+$/).default('2000'),
+  LINK_PREVIEWS: z.enum(['true', 'false']).default('true'),
 });
 
 export interface Config {
@@ -33,6 +34,7 @@ export interface Config {
   dbPath: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
   mediaGroupFlushMs: number;
+  linkPreviews: boolean;
 }
 
 export function parseConfig(env: Record<string, string | undefined>): Config {
@@ -56,5 +58,6 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     dbPath: e.DB_PATH,
     logLevel: e.LOG_LEVEL,
     mediaGroupFlushMs: Number(e.MEDIA_GROUP_FLUSH_MS),
+    linkPreviews: e.LINK_PREVIEWS === 'true',
   };
 }

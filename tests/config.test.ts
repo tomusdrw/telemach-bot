@@ -20,7 +20,13 @@ describe('parseConfig', () => {
     expect(cfg.openrouterTranscriptionModel).toBe('openai/whisper-large-v3');
     expect(cfg.dbPath).toBe('./data/bot.db');
     expect(cfg.mediaGroupFlushMs).toBe(2000);
+    expect(cfg.linkPreviews).toBe(true);
     expect(cfg.logLevel).toBe('info');
+  });
+
+  it('can disable outgoing page requests explicitly and rejects typos', () => {
+    expect(parseConfig({ ...baseEnv, LINK_PREVIEWS: 'false' }).linkPreviews).toBe(false);
+    expect(() => parseConfig({ ...baseEnv, LINK_PREVIEWS: 'flase' })).toThrow(/LINK_PREVIEWS/);
   });
 
   it('throws when a required var is missing', () => {
